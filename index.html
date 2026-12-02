@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TV Institucional</title>
+<style>
+ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:Arial,sans-serif;color:#fff}
+ img,video{position:fixed;top:0;left:0;width:100%;height:100%;object-fit:contain;display:none}
+ #aviso{position:fixed;top:45%;width:100%;text-align:center;font-size:28px}
+ #iniciar{position:fixed;left:50%;bottom:8%;transform:translateX(-50%);z-index:2;font-size:26px;padding:16px 32px;border:3px solid #fff;border-radius:10px;background:rgba(0,0,0,.75);color:#fff}
+</style>
+</head>
+<body>
+<img id="foto" alt="">
+<video id="video" muted playsinline></video>
+<div id="aviso">Carregando...</div>
+<button id="iniciar" autofocus>▶ Pressione OK para tela cheia com som</button>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script src="config.js"></script>
+<script>
+var foto = document.getElementById('foto'), video = document.getElementById('video');
+var aviso = document.getElementById('aviso'), botao = document.getElementById('iniciar');
+var lista = [], pos = 0, timer = null, vigia = null, vez = 0, som = false, urlLocal = null, rodando = false;
+var NOME_CACHE = 'tv-midias';
+
+firebase.initializeApp(firebaseConfig);
+var db = firebase.firestore();
+function urlPublica(m) { return m.url; }
+
+function ler() { try { return JSON.parse(localStorage.getItem('lista')) || []; } catch (e) { return []; } }
+
+function receber(d) {
+  lista = d;
+  if (!rodando) proximo();
+}
+
+// Recebe as alterações do painel em tempo real
+function atualizar() {
+  db.collection('midias').orderBy('ordem').onSnapshot({ includeMetadataChanges: true }, function (snap) {
+    if (snap.metadata.fromCache && snap.empty) {
+      if (!lista.length) receber(ler());
+      return;
+    }
+    var d = snap.docs.map(function (x) { return x.data(); }).filter(function (m) { return m.ativo; });
+    try { localStorage.setItem('lista', JSON.stringify(d)); } catch (e) {}
+    receber(d);
+    if (!snap.metadata.fromCache) limparCache();
+  }, function () {
+    receber(ler());
+    if (!lista.length) aviso.textContent = 'Sem acesso ao servidor. Tentando novamente...';
+    setTimeout(atualizar, 60000);
+  });
+}
+
+// Guarda os arquivos na TV para não baixar de novo a cada repetição
+function obter(url) {
+  if (!window.caches) return Promise.resolve(url);
+  return caches.open(NOME_CACHE).then(function (c) {
+    return c.match(url).then(function (r) {
+      if (r) return r.blob();
+      return fetch(url).then(function (n) {
+        if (!n.ok) throw new Error(n.status);
+        c.put(url, n.clone()).catch(function () {});
+        return n.blob();
+      });
+    });
+  }).then(function (b) { return URL.createObjectURL(b); }).catch(function () { return url; });
+}
+
+function limparCache() {
+  if (!window.caches) return;
+  var validos = lista.map(urlPublica);
+  caches.open(NOME_CACHE).then(function (c) {
+    c.keys().then(function (ks) { ks.forEach(function (k) { if (validos.indexOf(k.url) < 0) c.delete(k); }); });
+  }).catch(function () {});
+}
+
+function proximo() {
+  clearTimeout(timer); clearInterval(vigia);
+  var minha = ++vez;
+  video.onended = video.onerror = foto.onload = foto.onerror = null;
+  if (!lista.length) {
+    rodando = false; video.pause(); video.style.display = foto.style.display = 'none';
+    aviso.textContent = 'Nenhuma mídia ativa. Cadastre no painel admin.';
+    return;
+  }
+  rodando = true;
+  if (pos >= lista.length) pos = 0;
+  var m = lista[pos++];
+  // limite de segurança caso o download ou a reprodução não respondam
+  timer = setTimeout(proximo, 120000);
+  obter(urlPublica(m)).then(function (src) {
+    if (minha !== vez) return;
+    clearTimeout(timer);
+    var antiga = urlLocal;
+    urlLocal = src.indexOf('blob:') === 0 ? src : null;
+    aviso.textContent = '';
+    if (m.tipo === 'foto') {
+      foto.onload = function () {
+        video.pause(); video.style.display = 'none'; foto.style.display = 'block';
+        timer = setTimeout(proximo, m.duracao * 1000);
+      };
+      foto.onerror = function () { timer = setTimeout(proximo, 3000); };
+      foto.src = src;
+    } else {
+      foto.style.display = 'none'; video.style.display = 'block';
+      video.onended = proximo;
+      video.onerror = function () { timer = setTimeout(proximo, 3000); };
+      video.src = src; video.muted = !som; tocar();
+      var ultimo = -1, parado = 0;
+      vigia = setInterval(function () {
+        if (video.currentTime === ultimo) { tocar(); if (++parado >= 3) proximo(); }
+        else parado = 0;
+        ultimo = video.currentTime;
+      }, 10000);
+    }
+    if (antiga) setTimeout(function () { URL.revokeObjectURL(antiga); }, 5000);
+  });
+}
+
+function tocar() {
+  var p = video.play();
+  if (p && p.catch) p.catch(function () { if (!video.muted) { video.muted = true; video.play(); } });
+}
+
+function telaLigada() { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {}); }
+
+botao.onclick = function () {
+  var el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (f) f.call(el);
+  som = true; video.muted = false;
+  if (video.style.display === 'block') tocar();
+  telaLigada(); botao.style.display = 'none';
+};
+function mudouTela() { if (!document.fullscreenElement && !document.webkitFullscreenElement) { botao.style.display = ''; botao.focus(); } }
+document.addEventListener('fullscreenchange', mudouTela);
+document.addEventListener('webkitfullscreenchange', mudouTela);
+document.addEventListener('visibilitychange', function () { if (!document.hidden) telaLigada(); });
+
+atualizar();
+</script>
+</body>
+</html>
