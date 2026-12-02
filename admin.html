@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel Admin - TV Institucional</title>
+<style>
+ body{font-family:Arial,sans-serif;background:#eef1f5;margin:0;color:#1c2733}
+ header{background:#12263f;color:#fff;padding:16px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+ header h1{font-size:19px;margin:0} header a{color:#fff}
+ main{max-width:780px;margin:auto;padding:16px}
+ .cartao{background:#fff;border-radius:10px;padding:16px;margin-bottom:12px}
+ input,button{font-size:15px;padding:9px;border-radius:6px;border:1px solid #bbc4d0;max-width:100%}
+ button{background:#1f5fbf;color:#fff;border:0;cursor:pointer} button:disabled{opacity:.5}
+ .item{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+ .item img,.item video{width:120px;height:68px;object-fit:contain;background:#000}
+ .info{flex:1;min-width:180px;word-break:break-word} .info input[type=number]{width:75px}
+ .perigo{background:#b3261e} .oculto{display:none}
+</style>
+</head>
+<body>
+<header><h1>Painel Admin - TV Institucional</h1><span><a href="index.html" target="_blank">Abrir tela da TV</a> <button id="sair" class="oculto">Sair</button></span></header>
+<main>
+ <form id="login" class="cartao">
+  <input id="email" type="email" placeholder="E-mail" required>
+  <input id="senha" type="password" placeholder="Senha" required>
+  <button>Entrar</button>
+ </form>
+ <div id="painel" class="oculto">
+  <div class="cartao">
+   <p><b>Adicionar fotos e vídeos</b> (JPG, PNG, WEBP ou MP4, até 200 MB cada)</p>
+   <input id="arquivos" type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4">
+   <p>Tempo de cada foto (segundos): <input id="tempo" type="number" min="1" max="3600" value="10" style="width:80px"></p>
+   <button id="enviar">Enviar</button>
+  </div>
+  <div id="itens"></div>
+ </div>
+ <p id="msg"></p>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
+<script src="config.js"></script>
+<script>
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth(), col = firebase.firestore().collection('midias'), arm = firebase.storage();
+const $ = id => document.getElementById(id);
+const msg = t => $('msg').textContent = t;
+let lista = [];
+function el(tag, props, ...filhos) { const e = Object.assign(document.createElement(tag), props); e.append(...filhos); return e; }
+
+function mostrar(logado) {
+  $('login').classList.toggle('oculto', logado);
+  $('painel').classList.toggle('oculto', !logado);
+  $('sair').classList.toggle('oculto', !logado);
+  if (logado) carregar();
+}
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  try { await auth.signInWithEmailAndPassword($('email').value, $('senha').value); msg(''); }
+  catch (err) { msg('Não foi possível entrar: ' + err.message); }
+};
+$('sair').onclick = () => auth.signOut();
+
+async function carregar() {
+  try {
+    const s = await col.orderBy('ordem').get();
+    lista = s.docs.map(d => ({ ...d.data(), id: d.id })); desenhar();
+  } catch (err) { msg('Erro ao carregar: ' + err.message); }
+}
+
+async function salvar(id, campos) {
+  try { await col.doc(id).update(campos); msg('Salvo.'); return true; }
+  catch (err) { msg('Não salvou: ' + err.message); return false; }
+}
+
+async function mover(i, passo) {
+  const j = i + passo;
+  if (j < 0 || j >= lista.length) return;
+  [lista[i], lista[j]] = [lista[j], lista[i]];
+  for (let k = 0; k < lista.length; k++) if (!await salvar(lista[k].id, { ordem: k })) break;
+  carregar();
+}
+
+async function excluir(m) {
+  if (!confirm('Excluir "' + m.nome + '"?')) return;
+  try { await col.doc(m.id).delete(); } catch (err) { return msg('Não excluiu: ' + err.message); }
+  try { await arm.ref(m.caminho).delete(); msg('Excluído.'); }
+  catch (err) { msg('Removido da lista, mas o arquivo ficou no armazenamento.'); }
+  carregar();
+}
+
+function desenhar() {
+  $('itens').replaceChildren(...lista.map((m, i) => {
+    const url = m.url;
+    const previa = m.tipo === 'foto' ? el('img', { src: url, loading: 'lazy' }) : el('video', { src: url, preload: 'none', controls: true });
+    let opcao;
+    if (m.tipo === 'foto') {
+      const n = el('input', { type: 'number', min: 1, max: 3600, value: m.duracao });
+      n.onchange = () => salvar(m.id, { duracao: Math.min(3600, Math.max(1, parseInt(n.value) || 10)) });
+      opcao = el('label', {}, 'Tempo na tela: ', n, ' s');
+    } else opcao = el('span', {}, 'Vídeo: roda inteiro');
+    const c = el('input', { type: 'checkbox', checked: m.ativo });
+    c.onchange = () => salvar(m.id, { ativo: c.checked });
+    return el('div', { className: 'cartao item' }, previa,
+      el('div', { className: 'info' }, el('b', {}, m.nome), el('br', {}), opcao, el('br', {}), el('label', {}, c, ' Exibir na TV')),
+      el('button', { textContent: '▲', onclick: () => mover(i, -1) }),
+      el('button', { textContent: '▼', onclick: () => mover(i, 1) }),
+      el('button', { textContent: 'Excluir', className: 'perigo', onclick: () => excluir(m) }));
+  }));
+}
+
+$('enviar').onclick = async () => {
+  const arquivos = [...$('arquivos').files];
+  if (!arquivos.length) return msg('Escolha ao menos um arquivo.');
+  $('enviar').disabled = true;
+  let ordem = lista.reduce((a, m) => Math.max(a, m.ordem + 1), 0);
+  const tempo = Math.min(3600, Math.max(1, parseInt($('tempo').value) || 10));
+  const falhas = [];
+  for (const f of arquivos) {
+    if (f.size >= 200 * 1024 * 1024) { falhas.push(f.name + ' (200 MB ou mais)'); continue; }
+    msg('Enviando ' + f.name + '...');
+    const ref = arm.ref('midias/' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.' + f.name.split('.').pop().toLowerCase());
+    try {
+      await ref.put(f, { contentType: f.type, cacheControl: 'public,max-age=31536000' });
+      const url = await ref.getDownloadURL();
+      await col.add({ nome: f.name, tipo: f.type.startsWith('video') ? 'video' : 'foto', caminho: ref.fullPath, url, duracao: tempo, ordem: ordem++, ativo: true });
+    } catch (err) {
+      falhas.push(f.name + ' (' + err.message + ')');
+      await ref.delete().catch(() => {});
+    }
+  }
+  $('enviar').disabled = false; $('arquivos').value = '';
+  msg(falhas.length ? 'Falharam: ' + falhas.join(', ') : 'Envio concluído.');
+  carregar();
+};
+
+auth.onAuthStateChanged(u => mostrar(!!u));
+</script>
+</body>
+</html>
